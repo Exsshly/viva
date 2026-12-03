@@ -186,6 +186,12 @@ type FontFamilyAware interface {
 	FontGeneration() uint32
 }
 
+// CharacterFontAware applies a registered family to the specified Unicode
+// characters while preserving the interface family for all other text.
+type CharacterFontAware interface {
+	SetCharacterFont(family, characters string)
+}
+
 // FontWeightAware is an optional FontFamilyAware capability: an engine that can also
 // name which installed weights the interface's text is drawn at. A family ships as
 // several weights (Thin … Black), and which of them the main text and the bold text

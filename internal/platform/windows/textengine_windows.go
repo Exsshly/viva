@@ -6,12 +6,14 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/internal/bidi"
+	"github.com/vivaui/viva/internal/grapheme"
 	"github.com/vivaui/viva/internal/platform"
 	"github.com/vivaui/viva/internal/textcache"
 	"github.com/vivaui/viva/internal/textmetrics"
@@ -100,7 +102,9 @@ type textEngine struct {
 	ranges      [4]hitMetrics
 	// family is the family the interface's text is shaped in, "" for Segoe UI,
 	// the interface font Windows ships. Guarded by mu; a change forgets the cache.
-	family string
+	family          string
+	characterFamily string
+	characters      map[rune]bool
 	// generation moves whenever a line shapes differently from before (gfx.FontFamilyAware).
 	generation atomic.Uint32
 
@@ -124,6 +128,7 @@ func theTextEngine() (*textEngine, error) {
 }
 
 var _ gfx.FontFamilyAware = (*textEngine)(nil)
+var _ gfx.CharacterFontAware = (*textEngine)(nil)
 var _ gfx.FontWeightAware = (*textEngine)(nil)
 var _ gfx.MonoWeightAware = (*textEngine)(nil)
 var _ gfx.TextRasterizer = (*textEngine)(nil)
@@ -171,6 +176,21 @@ func (engine *textEngine) SetFontFamily(family string) {
 		return
 	}
 	engine.family = family
+	engine.cache.Clear()
+	if engine.italicCache != nil {
+		engine.italicCache.Clear()
+	}
+	engine.generation.Add(1)
+}
+
+func (engine *textEngine) SetCharacterFont(family, characters string) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	engine.characterFamily = strings.TrimSpace(family)
+	engine.characters = make(map[rune]bool, len(characters))
+	for _, r := range characters {
+		engine.characters[r] = true
+	}
 	engine.cache.Clear()
 	if engine.italicCache != nil {
 		engine.italicCache.Clear()
@@ -345,6 +365,32 @@ func (engine *textEngine) shapeStyle(value string, size, weight float32, italic 
 	var layout uintptr
 	if err := hresult(engine.services.createLayout(engine.services.write, &units[0], uint32(len(units)), format, 1<<20, 1<<20, &layout)); err != nil {
 		return nil, fmt.Errorf("windows: lay out text: %w", err)
+	}
+	if engine.characterFamily != "" {
+		familyName, err := syscall.UTF16PtrFromString(engine.characterFamily)
+		if err != nil {
+			release(&layout)
+			return nil, err
+		}
+		var pos uint32
+		for start := 0; start < len(value); {
+			end := grapheme.Next(value, start)
+			cluster := value[start:end]
+			r, n := utf8.DecodeRuneInString(cluster)
+			length := uint32(len(utf16.Encode([]rune(cluster))))
+			// Only substitute single glyphs and their emoji variation selector;
+			// leave skin tones, ZWJ and other sequences to the system font.
+			if engine.characters[r] && (n == len(cluster) || cluster[n:] == "\ufe0f") {
+				// IDWriteTextLayout::SetFontFamilyName takes DWRITE_TEXT_RANGE by value.
+				rangeValue := uint64(pos) | uint64(length)<<32
+				if err := hresult(comCall2(layout, 31, uintptr(unsafe.Pointer(familyName)), uintptr(rangeValue))); err != nil {
+					release(&layout)
+					return nil, err
+				}
+			}
+			pos += length
+			start = end
+		}
 	}
 	if textmetrics.RightToLeft(value) {
 		// The paragraph reads right to left, so that the punctuation around a right-to-left

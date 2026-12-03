@@ -66,6 +66,17 @@ func RegisterFont(data []byte) (family string, unregister func(), err error) {
 	return registrar.RegisterFont(data)
 }
 
+// SetCharacterFont selects a registered family for specific Unicode characters.
+// An empty family clears the selection. It reports whether the platform supports it.
+func SetCharacterFont(family, characters string) bool {
+	engine, ok := PlatformTextEngine().(gfx.CharacterFontAware)
+	if !ok {
+		return false
+	}
+	engine.SetCharacterFont(family, characters)
+	return true
+}
+
 // maxInterfaceFamilyName bounds a family name; real ones are a few words long.
 const maxInterfaceFamilyName = 96
 
