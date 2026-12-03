@@ -90,6 +90,8 @@ typedef struct {
     // platform editor's single-line overlays hidden while retaining input, IME
     // and clipboard behavior.
     int hide_native_overlays;
+    // The application places the caret from the painted text geometry.
+    int pointer_placement;
 	int mono_face;
     // The width of one terminal cell, which a terminal's preedit text is laid on.
     float cell_width;
@@ -303,6 +305,8 @@ typedef struct {
     int selection_start;
     int selection_end;
     int text_length;
+    // A column header's sort: 0 none, 1 ascending, 2 descending (gfx.SortDirection).
+    int sort_direction;
 } viva_accessibility_node;
 
 // What an accessibility client asks of a node (vivaAccessibilityAction).
@@ -500,18 +504,35 @@ int viva_view_update_accessibility(
 );
 void viva_view_render(void *view);
 void viva_view_render_sync(void *view);
-/* The CPU renderer's window: the Go side paints the canvas and hands the
- * damaged part here, width by height device pixels, premultiplied BGRA. */
-int viva_view_present_cpu(
+/* The CPU renderer's window: the Go side paints the canvas, width by height
+ * device pixels of premultiplied BGRA, and the view shows it through a few
+ * IOSurfaces it sets as its layer's contents in turn. VIVA_CPU_SURFACES is how
+ * many a view keeps; the Go side remembers, for each, what changed in the
+ * canvas since it was last filled. */
+#define VIVA_CPU_SURFACES 3
+typedef struct viva_cpu_rect {
+    size_t x;
+    size_t y;
+    size_t width;
+    size_t height;
+} viva_cpu_rect;
+/* Picks the surface the next frame is written to: one the window server is
+ * done with, other than the one shown, made for width by height pixels. fresh
+ * is set when the surface holds nothing of the canvas -- new, resized, or
+ * emptied by the system while it was purgeable -- and must be filled whole.
+ * Returns the surface's index, or -1 when none can be made. */
+int viva_view_cpu_acquire(void *view, size_t width, size_t height, int *fresh);
+/* Copies the rectangles of the canvas into the surface acquire returned and
+ * shows it; returns 0 when it is shown. Once no frame has come for trim_after
+ * seconds, the surfaces off screen become purgeable. */
+int viva_view_cpu_present(
     void *view,
+    int index,
     const unsigned char *pixels,
     size_t stride,
-    size_t width,
-    size_t height,
-    size_t x,
-    size_t y,
-    size_t rect_width,
-    size_t rect_height
+    const viva_cpu_rect *rects,
+    size_t count,
+    double trim_after
 );
 /* The view's content size in logical pixels and its device scale; 1 when the
  * view draws with the CPU renderer, 0 otherwise. */

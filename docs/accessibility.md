@@ -13,7 +13,10 @@ Role, bounds, name (`Label`), `Value`, `Hint`, `Description`, the states
 (`Focused`, `Disabled`, `Checked`, `Mixed`, `Selected`, `Expanded`,
 `ReadOnly`, `Secure`), `Focusable`, `Expandable`, a heading `Level`, `PosInSet`
 and `SetSize`, a `Live` setting, a numeric `Range` for sliders and labelled
-progress bars, and, for the focused text field, its `Selection` in code points.
+progress bars, `MultiSelectable` for a list whose items can be chosen several at
+once, the `Sort` of a column header (`gfx.SortNone`, `SortAscending`,
+`SortDescending`), and, for the focused text field, its `Selection` in code
+points.
 Components set the extras through `gfx.HitOptions` (and
 `Canvas.ContainerWithOptions` for regions).
 
@@ -35,7 +38,10 @@ taking no pointer or focus from the row that holds it.
 | Carried out as | focus, then a completed click (`Clicked`) | focus | Up / Down on the focused slider | Home / End / Up / Down | a native text event over the whole text | a native selection event |
 
 A field with no native editor, a read-only or secure field, and a disabled
-control refuse. Each repaint a request causes is presented in order.
+control refuse. While a modal holds the focus trap, a node outside it is left
+out of the tree and a request that still names it (queued or held from before
+the modal opened) is refused. Each repaint a request causes is presented in
+order.
 
 ## Platforms
 
@@ -49,6 +55,22 @@ A progress bar maps to `NSAccessibilityProgressIndicatorRole` on macOS, UIA's
 `ProgressBar` control type (50012) on Windows, `ROLE_PROGRESS_BAR` on AT-SPI and
 `role="progressbar"` on Web; its 0–100 range is exposed as a read-only
 `RangeValue`.
+
+### Tables
+
+`ui.Table` declares its body as a list (`RoleListBox`, named by the element's
+`Label`) and each row as an option whose `Selected` is whether it is chosen, so a
+table reads as a native list view's details mode does. The list is
+`MultiSelectable` when the table has a `TableState.Selection`. A sortable
+column's header is a `RoleColumnHeader` that presses like a button and carries
+the sort:
+
+| | macOS | Windows | Linux | Web |
+|---|---|---|---|---|
+| Column header | `AXButton`, subrole `AXSortButton` (as an `NSTableView` header) | `HeaderItem` (50035), Invoke | `ROLE_COLUMN_HEADER`, action `click` | `role="columnheader"` |
+| Sort direction | `AXSortDirection` ascending, descending or unknown | `AriaProperties` `sort=ascending`/`descending`/`none`; `ItemStatus` `ascending`/`descending` while sorted | object attribute `sort` (`ascending`/`descending`/`none`); `AttributesChanged` when it changes | `aria-sort`, left off while unsorted |
+| Several items chosen | not exposed: AppKit has no such attribute | `Selection.CanSelectMultiple` | state `MULTISELECTABLE`; `state-changed` when it changes | `aria-multiselectable` |
+| Item chosen | `AXSelected` | `SelectionItem.IsSelected` | state `SELECTED` | `aria-selected` |
 
 Cost when nobody is listening:
 
@@ -74,10 +96,36 @@ Cost when nobody is listening:
   character extents report the field's rectangle. `RangeFromPoint` reports the
   caret. A line is a hard line
   (up to `\n`); text navigation does not expose soft-wrapped rows.
-- AT-SPI sentences are lines. `Selection` pattern support is for lists only.
+- AT-SPI sentences are lines. `Selection` pattern support is for lists only. A
+  client reads which items are chosen and whether several can be, but selecting
+  an item, `AddToSelection` included, presses it, which chooses it alone as a
+  plain click does; adding to or taking out of a choice of several is the
+  keyboard's (Shift and Primary with the arrows, Control+Space, Primary+A).
 - No `Table`/`Grid` patterns, no `Drag`, no `Transform`; no Windows UIA on
   arm64 (the callbacks need a floating-point thunk that exists for amd64 only).
 - The `viva dev` reload worker does not carry requests from assistive technology.
+
+## Testing
+
+A test reads the tree with `Driver.Accessibility` (`headless.Session.Access`,
+`AccessByRole`, `AccessByName`) and makes requests with `Driver.PerformAccess`
+(`Session.PerformAccess`), which takes an `app.AccessRequest`: `AccessPress`,
+`AccessFocus`, `AccessIncrement`, `AccessDecrement`, `AccessSetNumber`,
+`AccessSetText` or `AccessSetSelection`. It calls the handler a window's
+platform adapter calls, so modal, disabled, read-only and role refusals are
+the ones a screen reader meets. `Session.LocateNode` finds a node by the
+headless selector (`button:Save`, `id:home/save`, a name) without hit testing,
+so a covered node, or one a modal hides, is still named and its refusal
+observed:
+
+```go
+save, _ := session.LocateNode("button:Save")
+handled, err := session.PerformAccess(app.AccessRequest{Node: save.ID, Action: app.AccessPress})
+```
+
+The line protocol has the same requests as `access press|focus|increment|decrement SEL`,
+`access set SEL VALUE` (a number on a slider, text on a field) and
+`access select SEL START END`, answered `ok handled` or `ok refused`.
 
 ## Verification
 
